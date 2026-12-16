@@ -22,7 +22,7 @@ import kotlinx.coroutines.launch
 enum class BraviaKey(val label: String, vararg val names: String) {
     Tv("TV", "Tv", "TV"),
     Tools("Tools", "Options", "Tools", "Help"),
-    Input("Input", "Input"),
+    Input("Input", "Input", "TvInput", "InputSelect", "Source"),
     Menu("Menu", "ActionMenu", "AndroidMenu", "Options"),
     Back("Back", "Return", "Back"),
     Home("Home", "Home"),
@@ -72,7 +72,11 @@ class BraviaViewModel(app: Application) : AndroidViewModel(app) {
     val pictureModes = MutableStateFlow<List<String>>(emptyList())
     /** Screen off with sound on (power saving "pictureOff"). */
     val pictureOff = MutableStateFlow(false)
-    private var savingModeBeforePictureOff = "off"
+    /** Power saving "off", "low" or "high"; kept while the picture is off so it can be restored. */
+    val powerSaving = MutableStateFlow("off")
+    /** The picture's brightness and its range; null when the TV doesn't offer it (e.g. off). */
+    val brightness = MutableStateFlow<BraviaClient.Level?>(null)
+    private var brightnessQueued = false
 
     private var client: BraviaClient? = null
     /** BraviaKey → IRCC code, resolved from the TV's own list. */
@@ -100,6 +104,7 @@ class BraviaViewModel(app: Application) : AndroidViewModel(app) {
         pictureFormat.value = "Dolby Vision"
         pictureMode.value = "dolbyVisionBright"
         pictureModes.value = listOf("dolbyVisionBright", "dolbyVisionDark", "dolbyVisionVivid")
+        brightness.value = BraviaClient.Level(35, 0, 50, 1)
     }
 
     fun save(newHost: String, newPsk: String) {
@@ -122,11 +127,12 @@ class BraviaViewModel(app: Application) : AndroidViewModel(app) {
         connectJob?.cancel()
         val c = BraviaClient(host.value, psk.value)
         client = c
+        brightnessQueued = false
         state.value = BraviaState.Connecting
         connectJob = viewModelScope.launch {
             try {
                 val tv = c.remoteCodes()
-                codes = BraviaKey.entries.mapNotNull { k -> k.names.firstNotNullOfOrNull { tv[it] }?.let { k to it } }.toMap()
+                codes = BraviaKey.entries.mapNotNull { k -> k.names.firstNotNullOfOrNull { name -> tv.entries.firstOrNull { it.key.equals(name, ignoreCase = true) }?.value }?.let { k to it } }.toMap()
                 model.value = runCatching { c.model() }.getOrNull()
                 power.value = runCatching { c.isOn() }.getOrNull()
                 state.value = BraviaState.Ready
@@ -160,10 +166,12 @@ class BraviaViewModel(app: Application) : AndroidViewModel(app) {
                 pictureMode.value = it.mode
                 pictureModes.value = it.modes
                 pictureFormat.value = it.format
+                // Don't overwrite a value the slider hasn't sent yet.
+                if (!brightnessQueued) brightness.value = it.brightness
             }
             runCatching { c.powerSavingMode() }.getOrNull()?.let {
                 pictureOff.value = it == "pictureOff"
-                if (it != "pictureOff" && it.isNotEmpty()) savingModeBeforePictureOff = it
+                if (it != "pictureOff" && it.isNotEmpty()) powerSaving.value = it
             }
         }
     }
@@ -177,7 +185,26 @@ class BraviaViewModel(app: Application) : AndroidViewModel(app) {
     fun togglePictureOff() {
         val off = !pictureOff.value
         pictureOff.value = off
-        commands.trySend { setPowerSavingMode(if (off) "pictureOff" else savingModeBeforePictureOff) }
+        commands.trySend { setPowerSavingMode(if (off) "pictureOff" else powerSaving.value) }
+    }
+
+    /** Sets power saving to "off", "low" or "high"; this also turns the picture back on. */
+    fun setPowerSaving(mode: String) {
+        powerSaving.value = mode
+        pictureOff.value = false
+        commands.trySend { setPowerSavingMode(mode) }
+    }
+
+    /** Sets brightness; while dragging, only the latest value is sent once the TV has taken the last one. */
+    fun setBrightness(value: Int) {
+        val b = brightness.value ?: return
+        brightness.value = b.copy(value = value)
+        if (brightnessQueued) return
+        brightnessQueued = true
+        commands.trySend {
+            brightnessQueued = false
+            brightness.value?.let { setBrightness(it.value) }
+        }
     }
 
     fun restart() {
@@ -186,7 +213,9 @@ class BraviaViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun press(key: BraviaKey) {
-        val code = codes[key]
+        // Sony documents this standard IRCC Input code; some consumer TVs omit it from discovery.
+        // https://pro-bravia.sony.net/remote-display-control/ircc-ip/
+        val code = codes[key] ?: if (key == BraviaKey.Input) "AAAAAQAAAAEAAAAlAw==" else null
         if (code == null) { message.value = "This TV has no \"${key.label}\" button code"; return }
         commands.trySend { press(code) }
     }

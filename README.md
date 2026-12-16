@@ -1,4 +1,4 @@
-# ATV Remote - [Download (v1.0.0)](https://github.com/jameskho512/atv-remote/releases/download/v1.0.0/atv-remote-1.0.0.apk)
+# ATV Remote - [Download (v1.1.0)](https://github.com/jameskho512/atv-remote/releases/download/v1.1.0/atv-remote-1.1.0.apk)
 
 An Android remote for Apple TV and Sony TVs. It talks to your devices directly over your home network, with no account, ads, or analytics.
 
@@ -18,13 +18,14 @@ An Android remote for Apple TV and Sony TVs. It talks to your devices directly o
 - Touchpad: swipe to move around, tap to select, touch and hold for a long press. Touching the edges presses the arrow buttons.
 - An optional layout that shows a virtual Remote.
 - Back, Home, Play/Pause, Mute, volume, 10-second skip forward and back, previous and next track.
-- App launcher, and typing into the TV's text fields from your phone's keyboard, which opens by itself when the TV selects a text field.
+- App launcher with a pencil button for a jiggling, drag-to-reorder editor. Tap × to hide an app; hidden apps appear at 50% opacity in a bottom strip where + restores them. Choices are saved per Apple TV. Also supports typing into the TV's text fields from your phone's keyboard, which opens by itself when the TV selects a text field.
 - A now-playing card with artwork and a scrub bar for seeking, and a media notification in the notification drawer.
 - Power: tap to wake the Apple TV, hold for half a second to put it to sleep. A circle grows around your thumb while you hold.
 - The phone's volume keys control the TV.
 
 **Sony Bravia tab** (over Sony's IP control; optional, hidden until you add a TV)
 - Power (tap to turn on, hold for a Restart / Turn off menu), TV, Input, Menu, Back, Home, a d-pad you can also swipe, volume, channel, Mute, Play/Pause, Settings, Guide and Google Assistant.
+- A power-saving menu (Off / Low / High; the leaf icon is empty, half filled or full to match) and a brightness slider (the sun icon fills with the level).
 - A picture-off toggle (screen off, sound on) and a badge that shows whether the TV is in Dolby Vision, HDR, or SDR. Tap the badge to pick a picture mode. The badge also shows on the Apple TV pages when a Bravia is set up.
 - Each tab's icon turns green while its device is on.
 
@@ -60,6 +61,20 @@ You need JDK 17 and the Android SDK (put `sdk.dir=<path to your SDK>` in a `loca
 ./gradlew assembleDebug        # Windows: gradlew.bat assembleDebug, or build.bat
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
+
+Run `./gradlew testReleaseUnitTest assembleRelease` to build
+`app/build/outputs/apk/release/app-release.apk`. By default, local builds use your
+Android debug key. To use your own signing key, pass `-PkeystoreProperties=<path>`
+with a properties file containing `storeFile`, `storePassword`, `keyAlias` and
+`keyPassword`. Keep the file and keystore outside the repository.
+
+Only builds signed with the original signing key can update the official GitHub
+APK directly. Before publishing, compare the signing certificate SHA-256 digest
+with the previous release using `apksigner verify --print-certs`.
+
+Sony Input uses the TV-reported code when available, with alternate names and a fallback to
+[Sony's documented Input IRCC code](https://pro-bravia.sony.net/remote-display-control/ircc-ip/)
+for TVs that omit it from `getRemoteControllerInfo`.
 
 ## Disclaimer
 

@@ -10,6 +10,7 @@ import app.atvremote.protocol.Credentials
 import app.atvremote.protocol.HidCommand
 import app.atvremote.protocol.KeyedArchive
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -50,6 +51,8 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
     val current = MutableStateFlow<Device?>(null)
     val conn = MutableStateFlow<Conn>(Conn.Idle)
     val pairing = MutableStateFlow<Pairing?>(null)
+    private val appPrefs = app.getSharedPreferences("app_drawer", android.content.Context.MODE_PRIVATE)
+    val hiddenApps = MutableStateFlow<Set<String>>(emptySet())
     val apps = MutableStateFlow<List<Pair<String, String>>?>(null)
     val message = MutableStateFlow<String?>(null)
     /** Text of the focused text field on the TV, or null when none is focused. */
@@ -81,12 +84,20 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
             for (cmd in commands) {
                 val c = client ?: continue
                 try { c.cmd() } catch (e: Exception) {
+                    if (client !== c) continue
                     if (c.closed.isCompleted) onDisconnected() else message.value = e.message ?: "Command failed"
                 }
             }
         }
         if (DemoMode.enabled) loadDemo() else {
             store.lastDeviceId?.let { id -> saved.value.firstOrNull { it.id == id }?.let { select(it) } }
+            // Discovery can finish after the saved address has already failed or while it is timing out.
+            viewModelScope.launch {
+                discovery.found.collect { found ->
+                    val selected = current.value ?: return@collect
+                    if (selected.shouldReconnect(conn.value, found)) connect()
+                }
+            }
             followForNotification(app)
         }
     }
@@ -188,27 +199,49 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
     // ---- connection ----
 
     fun connect() {
-        val d = current.value ?: return
+        val d = current.value?.withLatestAddress(discovery.found.value) ?: return
         val creds = d.credentials?.let { runCatching { Credentials.parse(it) }.getOrNull() } ?: return
         connectJob?.cancel()
+        current.value = d
         conn.value = Conn.Connecting
         connectJob = viewModelScope.launch {
-            val c = CompanionClient(d.host, d.port)
+            var attempt: CompanionClient? = null
             try {
-                c.connect()
-                c.openSession(creds, phoneName)
+                val c = retryNetworkFailure {
+                    val candidate = CompanionClient(d.host, d.port)
+                    attempt = candidate
+                    try {
+                        candidate.connect()
+                        candidate.openSession(creds, phoneName)
+                        candidate
+                    } catch (e: Exception) {
+                        candidate.close()
+                        throw e
+                    }
+                }
+                ensureActive()
                 client = c
+                // Only remember the address once the paired session has succeeded.
+                val updated = saved.value.map { if (it.id == d.id) it.copy(host = d.host, port = d.port) else it }
+                if (updated != saved.value) {
+                    saved.value = updated
+                    store.save(updated)
+                }
                 store.lastDeviceId = d.id
                 conn.value = Conn.Connected
                 launch { watch(c) }
-                power.value = c.attentionState()
+                val state = c.attentionState()
+                ensureActive()
+                power.value = state
                 startNowPlaying(d, creds)
                 launch { runCatching { appNames.value = c.apps() } }
                 // Register for keyboard focus events; also tells us if a text field is focused right now.
                 runCatching { c.textInputStart() }.getOrNull()?.let { onTextFocus(it) }
                 launch { c.closed.await(); if (client === c) onDisconnected() }
             } catch (e: Exception) {
-                c.close()
+                attempt?.close()
+                ensureActive()
+                if (client === attempt) client = null
                 conn.value = Conn.Failed(friendly(e, "Could not connect"))
             }
         }
@@ -243,6 +276,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun onDisconnected() {
+        connectJob?.cancel()
         client?.close()
         client = null
         now.stop()
@@ -357,8 +391,30 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun loadApps() = send {
-        val list = apps().toList().sortedBy { it.second.lowercase() }
-        this@RemoteViewModel.apps.value = list
+        val device = current.value?.id ?: return@send
+        val order = org.json.JSONArray(appPrefs.getString("order:$device", "[]"))
+        val ranks = (0 until order.length()).associate { order.getString(it) to it }
+        hiddenApps.value = appPrefs.getStringSet("hidden:$device", emptySet())!!.toSet()
+        this@RemoteViewModel.apps.value = apps().toList().sortedWith(
+            compareBy<Pair<String, String>> { ranks[it.first] ?: Int.MAX_VALUE }.thenBy { it.second.lowercase() }
+        )
+    }
+
+    fun reorderApp(bundle: String, target: String) {
+        val list = apps.value?.toMutableList() ?: return
+        val from = list.indexOfFirst { it.first == bundle }
+        val to = list.indexOfFirst { it.first == target }
+        if (from !in list.indices || to !in list.indices || from == to) return
+        list.add(to, list.removeAt(from))
+        apps.value = list
+        val device = current.value?.id ?: return
+        appPrefs.edit().putString("order:$device", org.json.JSONArray(list.map { it.first }).toString()).apply()
+    }
+
+    fun setAppHidden(bundle: String, hidden: Boolean) {
+        hiddenApps.value = if (hidden) hiddenApps.value + bundle else hiddenApps.value - bundle
+        val device = current.value?.id ?: return
+        appPrefs.edit().putStringSet("hidden:$device", hiddenApps.value).apply()
     }
 
     fun launch(bundleId: String) = send { launchApp(bundleId) }

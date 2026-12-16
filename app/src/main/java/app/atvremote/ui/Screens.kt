@@ -1,5 +1,20 @@
 package app.atvremote.ui
 
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.zIndex
+import kotlinx.coroutines.delay
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.material.icons.filled.SkipNext
@@ -62,6 +77,7 @@ import android.net.Uri
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.LocalCafe
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Forward10
@@ -544,30 +560,129 @@ private fun RockerHalf(icon: ImageVector, label: String, onPress: (Boolean) -> U
 @Composable
 private fun AppsSheet(vm: RemoteViewModel, onDone: () -> Unit) {
     val apps by vm.apps.collectAsState()
+    val hidden by vm.hiddenApps.collectAsState()
+    var editing by remember { mutableStateOf(false) }
+    val grid = rememberLazyGridState()
+    var dragged by remember { mutableStateOf<String?>(null) }
+    var pointer by remember { mutableStateOf(Offset.Zero) }
+    var grabOffset by remember { mutableStateOf(Offset.Zero) }
+    val visible = apps.orEmpty().filter { it.first !in hidden }
+    val currentVisible by rememberUpdatedState(visible)
+    val transition = rememberInfiniteTransition(label = "Edit jiggle")
+    val wiggle by transition.animateFloat(-1.5f, 1.5f,
+        infiniteRepeatable(tween(140), RepeatMode.Reverse), label = "App rotation")
+    val edge = with(LocalDensity.current) { 48.dp.toPx() }
+    LaunchedEffect(dragged) {
+        while (dragged != null) {
+            val speed = when {
+                pointer.y < edge -> -12f
+                pointer.y > grid.layoutInfo.viewportEndOffset - edge -> 12f
+                else -> 0f
+            }
+            if (speed != 0f) grid.scrollBy(speed)
+            delay(16)
+        }
+    }
     Column(Modifier.fillMaxWidth().fillMaxHeight(0.75f)) {
-        Text("Apps", style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp))
-        val list = apps
-        if (list == null) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+        Row(Modifier.fillMaxWidth().padding(horizontal = 24.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(if (editing) "Edit apps" else "Apps", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+            if (editing) TextButton(onClick = { dragged = null; editing = false }) { Text("Done") }
+            else IconButton(onClick = { editing = true }, enabled = apps != null) { Icon(Icons.Filled.Edit, "Rearrange or hide apps") }
+        }
+        if (editing) Text("Drag to reorder. Tap × to hide.", modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp))
+        if (apps == null) {
+            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
         } else {
             LazyVerticalGrid(
+                state = grid,
                 columns = GridCells.Adaptive(84.dp),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                modifier = Modifier.weight(1f).then(if (!editing) Modifier else Modifier.pointerInput(editing) {
+                    detectDragGestures(
+                        onDragStart = { position ->
+                            grid.layoutInfo.visibleItemsInfo.firstOrNull {
+                                position.x >= it.offset.x && position.x < it.offset.x + it.size.width &&
+                                    position.y >= it.offset.y && position.y < it.offset.y + it.size.height
+                            }?.let {
+                                dragged = it.key as String
+                                pointer = position
+                                grabOffset = position - Offset(it.offset.x.toFloat(), it.offset.y.toFloat())
+                            }
+                        },
+                        onDragEnd = { dragged = null },
+                        onDragCancel = { dragged = null },
+                        onDrag = { change, amount ->
+                            if (dragged != null) {
+                                change.consume()
+                                pointer += amount
+                                val target = grid.layoutInfo.visibleItemsInfo.firstOrNull {
+                                    pointer.x >= it.offset.x && pointer.x < it.offset.x + it.size.width &&
+                                        pointer.y >= it.offset.y && pointer.y < it.offset.y + it.size.height
+                                }?.key as? String
+                                if (target != null && target != dragged && currentVisible.any { it.first == target }) {
+                                    vm.reorderApp(dragged!!, target)
+                                }
+                            }
+                        },
+                    )
+                }),
+                userScrollEnabled = !editing,
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                items(list, key = { it.first }) { (bundle, name) ->
-                    Column(
-                        Modifier.clip(RoundedCornerShape(12.dp)).clickable { vm.launch(bundle); onDone() }.padding(vertical = 6.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                    ) {
-                        AppIcon(vm, bundle, name)
-                        Spacer(Modifier.height(6.dp))
-                        Text(
-                            name, style = MaterialTheme.typography.labelMedium, maxLines = 2, minLines = 2,
-                            textAlign = TextAlign.Center, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = 4.dp),
-                        )
+                items(visible, key = { it.first }) { (bundle, name) ->
+                    val lifting = dragged == bundle
+                    val location = grid.layoutInfo.visibleItemsInfo.firstOrNull { it.key == bundle }?.offset
+                    Box(Modifier.zIndex(if (lifting) 1f else 0f)
+                        .then(if (lifting) Modifier else Modifier.animateItem())
+                        .graphicsLayer {
+                            rotationZ = if (editing && !lifting) wiggle * (if (bundle.hashCode() % 2 == 0) 1 else -1) else 0f
+                            scaleX = if (lifting) 1.12f else 1f
+                            scaleY = scaleX
+                            if (lifting && location != null) {
+                                translationX = pointer.x - grabOffset.x - location.x
+                                translationY = pointer.y - grabOffset.y - location.y
+                                shadowElevation = 12.dp.toPx()
+                            }
+                        }) {
+                        DrawerApp(vm, bundle, name, !editing, onClick = { vm.launch(bundle); onDone() },
+                            badge = if (editing) { { vm.setAppHidden(bundle, true) } } else null)
                     }
                 }
+            }
+            if (editing && hidden.isNotEmpty()) {
+                Text("Hidden apps · Tap + to restore", style = MaterialTheme.typography.labelMedium,
+                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp))
+                LazyRow(contentPadding = PaddingValues(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    items(apps.orEmpty().filter { it.first in hidden }, key = { it.first }) { (bundle, name) ->
+                        Box(Modifier.width(84.dp).graphicsLayer { alpha = 0.5f }) {
+                            DrawerApp(vm, bundle, name, true,
+                                onClick = { vm.setAppHidden(bundle, false) },
+                                badge = { vm.setAppHidden(bundle, false) }, restore = true)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DrawerApp(vm: RemoteViewModel, bundle: String, name: String, enabled: Boolean,
+                      onClick: () -> Unit, badge: (() -> Unit)? = null, restore: Boolean = false) {
+    Box(Modifier.fillMaxWidth()) {
+        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+            .clickable(enabled = enabled, onClick = onClick).padding(top = 12.dp, bottom = 6.dp),
+            horizontalAlignment = Alignment.CenterHorizontally) {
+            AppIcon(vm, bundle, name)
+            Spacer(Modifier.height(6.dp))
+            Text(name, style = MaterialTheme.typography.labelMedium, maxLines = 2, minLines = 2,
+                textAlign = TextAlign.Center, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = 4.dp))
+        }
+        if (badge != null) {
+            IconButton(onClick = badge, modifier = Modifier.align(Alignment.TopStart).size(36.dp)) {
+                Icon(if (restore) Icons.Filled.Add else Icons.Filled.Close,
+                    if (restore) "Restore $name" else "Hide $name",
+                    modifier = Modifier.size(24.dp).background(MaterialTheme.colorScheme.surfaceVariant, CircleShape).padding(3.dp))
             }
         }
     }

@@ -1,5 +1,6 @@
 package app.atvremote.ui
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -32,6 +33,7 @@ import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.foundation.clickable
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.EnergySavingsLeaf
 import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.TvOff
 import androidx.compose.material3.DropdownMenu
@@ -44,12 +46,16 @@ import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Settings
+import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.sin
 import kotlin.math.hypot
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.Remove
+import androidx.compose.material.icons.outlined.EnergySavingsLeaf
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -57,6 +63,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -69,6 +76,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -83,6 +97,7 @@ import androidx.compose.ui.unit.sp
 import app.atvremote.BraviaKey
 import app.atvremote.BraviaState
 import app.atvremote.BraviaViewModel
+import app.atvremote.protocol.BraviaClient
 
 private val Body = Brush.verticalGradient(listOf(Color(0xFF26272C), Color(0xFF1B1C20)))
 private val SonyKey = Color(0xFF0E0E10)
@@ -138,7 +153,7 @@ fun BraviaScreen(vm: BraviaViewModel) {
                         TextButton(onClick = { vm.connect() }) { Text("Retry") }
                     }
                 }
-                Spacer(Modifier.height(12.dp))
+                Spacer(Modifier.height(8.dp))
                 // Scrolls if the remote is taller than the screen.
                 Box(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()).padding(bottom = 12.dp), contentAlignment = Alignment.TopCenter) {
                     SonyRemote(vm, enabled = s == BraviaState.Ready)
@@ -153,17 +168,24 @@ fun BraviaScreen(vm: BraviaViewModel) {
 private fun SonyRemote(vm: BraviaViewModel, enabled: Boolean) {
     Column(
         Modifier.widthIn(max = 280.dp).fillMaxWidth().alpha(if (enabled) 1f else 0.5f).clip(RoundedCornerShape(40.dp)).background(Body)
-            .padding(horizontal = 28.dp, vertical = 20.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+            .padding(horizontal = 28.dp, vertical = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         val format by vm.pictureFormat.collectAsState()
         val pictureOff by vm.pictureOff.collectAsState()
         var showPowerMenu by remember { mutableStateOf(false) }
         var showModes by remember { mutableStateOf(false) }
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            FormatBadge(format) { vm.refreshPower(); showModes = true }
+        Box(Modifier.fillMaxWidth()) {
+            // The badge is compact so that it does not touch the brightness key in the middle.
+            Box(Modifier.align(Alignment.CenterStart)) { FormatBadge(format, compact = true) { vm.refreshPower(); showModes = true } }
+            var showBrightness by remember { mutableStateOf(false) }
+            val brightness by vm.brightness.collectAsState()
+            Box(Modifier.align(Alignment.Center)) {
+                SonyButton(enabled, onTap = { vm.refreshPower(); showBrightness = true }) { BrightnessSun(brightness) }
+            }
+            if (showBrightness) BrightnessSheet(vm) { showBrightness = false }
             var powerDown by remember { mutableStateOf(false) }
-            Box {
+            Box(Modifier.align(Alignment.CenterEnd)) {
                 Box(
                     Modifier.size(56.dp).clip(CircleShape).background(if (powerDown) SonyKeyPressed else SonyKey)
                         .then(if (enabled) Modifier.tapOrHold(onPressedChange = { powerDown = it }, onTap = { vm.powerTap() }, onHold = { showPowerMenu = true }) else Modifier),
@@ -183,8 +205,23 @@ private fun SonyRemote(vm: BraviaViewModel, enabled: Boolean) {
                 }
             }
         }
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            val saving by vm.powerSaving.collectAsState()
+            var showSaving by remember { mutableStateOf(false) }
             SonyButton(enabled, onTap = { vm.press(BraviaKey.Tv) }) { KeyText("TV", 16) }
+            Box {
+                SonyButton(enabled, onTap = { vm.refreshPower(); showSaving = true }) { SavingLeaf(saving) }
+                DropdownMenu(expanded = showSaving, onDismissRequest = { showSaving = false }) {
+                    Text("Power saving", Modifier.padding(horizontal = 16.dp, vertical = 8.dp), style = MaterialTheme.typography.labelMedium)
+                    listOf("off" to "Off", "low" to "Low", "high" to "High").forEach { (mode, label) ->
+                        DropdownMenuItem(
+                            text = { Text(label) },
+                            trailingIcon = { if (mode == saving) Icon(Icons.Filled.Check, "Current") },
+                            onClick = { showSaving = false; vm.setPowerSaving(mode) },
+                        )
+                    }
+                }
+            }
             SonyButton(enabled, onTap = { vm.press(BraviaKey.Tools) }) { KeyIcon(Icons.Filled.Build, "Tools") }
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -361,6 +398,66 @@ fun PictureModeSheet(vm: BraviaViewModel, onDone: () -> Unit) {
                     Text(prettyPictureMode(mode), Modifier.weight(1f))
                     if (mode == current) Icon(Icons.Filled.Check, "Current", tint = MaterialTheme.colorScheme.primary)
                 }
+            }
+        }
+    }
+}
+
+/** Power saving as a leaf: outline when off, half filled for low, full green for high. */
+@Composable
+private fun SavingLeaf(mode: String) {
+    val label = "Power saving: " + mode.replaceFirstChar { it.uppercase() }
+    Box(Modifier.size(24.dp)) {
+        Icon(Icons.Outlined.EnergySavingsLeaf, label, tint = if (mode == "off") SonyIcon else PowerGreen, modifier = Modifier.size(24.dp))
+        if (mode != "off") Icon(
+            Icons.Filled.EnergySavingsLeaf, null, tint = PowerGreen,
+            modifier = Modifier.size(24.dp).then(
+                if (mode == "low") Modifier.drawWithContent { clipRect(top = size.height / 2) { this@drawWithContent.drawContent() } } else Modifier
+            ),
+        )
+    }
+}
+
+/** Brightness as a sun whose disc fills from the bottom with the level; an empty disc while it's unknown. */
+@Composable
+private fun BrightnessSun(level: BraviaClient.Level?) {
+    val fraction = level?.let { ((it.value - it.min).toFloat() / (it.max - it.min).coerceAtLeast(1)).coerceIn(0f, 1f) } ?: 0f
+    val label = level?.let { "Brightness ${it.value}" } ?: "Brightness"
+    Canvas(Modifier.size(24.dp).semantics { contentDescription = label }) {
+        val c = center
+        val r = 5.5.dp.toPx()
+        val stroke = 1.8.dp.toPx()
+        for (i in 0 until 8) {
+            val a = i * PI / 4
+            val dir = Offset(cos(a).toFloat(), sin(a).toFloat())
+            drawLine(SonyIcon, c + dir * 8.5.dp.toPx(), c + dir * 11.dp.toPx(), strokeWidth = 2.dp.toPx(), cap = StrokeCap.Round)
+        }
+        clipRect(top = c.y + r - 2 * r * fraction) { drawCircle(SonyIcon, r, c) }
+        drawCircle(SonyIcon, r - stroke / 2, c, style = Stroke(stroke))
+    }
+}
+
+/** A slider for the picture's brightness, in the TV's own range and steps. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun BrightnessSheet(vm: BraviaViewModel, onDone: () -> Unit) {
+    val level by vm.brightness.collectAsState()
+    ModalBottomSheet(onDismissRequest = onDone) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp).padding(bottom = 24.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Brightness", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                level?.let { Text("${it.value}", style = MaterialTheme.typography.titleMedium) }
+            }
+            val l = level
+            if (l == null) {
+                Text("The TV doesn't offer brightness right now", Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+            } else {
+                // No tick marks (up to 50 of them); values snap to the TV's step instead.
+                Slider(
+                    value = l.value.toFloat(),
+                    onValueChange = { vm.setBrightness(l.min + Math.round((it - l.min) / l.step) * l.step) },
+                    valueRange = l.min.toFloat()..l.max.toFloat(),
+                )
             }
         }
     }

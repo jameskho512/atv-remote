@@ -41,8 +41,11 @@ class BraviaClient(private val host: String, private val psk: String) {
         rpc("system", "setPowerStatus", JSONObject().put("status", on))
     }
 
-    /** Current picture mode, the modes offered right now, and the kind of picture being shown. */
-    data class Picture(val mode: String?, val modes: List<String>, val format: String)
+    /** A numeric picture setting: its value and the range the TV allows. */
+    data class Level(val value: Int, val min: Int, val max: Int, val step: Int)
+
+    /** Current picture mode, the modes offered right now, the kind of picture being shown, and brightness (null if not adjustable). */
+    data class Picture(val mode: String?, val modes: List<String>, val format: String, val brightness: Level? = null)
 
     suspend fun picture(): Picture {
         val list = rpc("video", "getPictureQualitySettings", JSONObject().put("target", "")).getJSONArray(0)
@@ -57,11 +60,25 @@ class BraviaClient(private val host: String, private val psk: String) {
             byTarget["colorSpace"]?.optBoolean("isAvailable", true) == false -> "HDR"
             else -> "SDR"
         }
-        return Picture(mode, modes, format)
+        val brightness = byTarget["brightness"]?.takeIf { it.optBoolean("isAvailable", true) }?.let { b ->
+            val value = b.optString("currentValue").toIntOrNull() ?: return@let null
+            val range = b.optJSONArray("candidate")?.optJSONObject(0) // e.g. {"min":0,"max":50,"step":1}
+            Level(
+                value,
+                range?.optInt("min", 0) ?: 0,
+                range?.optInt("max", 50) ?: 50,
+                (range?.optInt("step", 1) ?: 1).coerceAtLeast(1),
+            )
+        }
+        return Picture(mode, modes, format, brightness)
     }
 
-    suspend fun setPictureMode(mode: String) {
-        val setting = JSONObject().put("target", "pictureMode").put("value", mode)
+    suspend fun setPictureMode(mode: String) = setPictureSetting("pictureMode", mode)
+
+    suspend fun setBrightness(value: Int) = setPictureSetting("brightness", value.toString())
+
+    private suspend fun setPictureSetting(target: String, value: String) {
+        val setting = JSONObject().put("target", target).put("value", value)
         rpc("video", "setPictureQualitySettings", JSONObject().put("settings", JSONArray().put(setting)))
     }
 
